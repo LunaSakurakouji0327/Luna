@@ -101,6 +101,33 @@ Please note:
 - `common` is the part shared by all three editions (the voice engine and the language model). It is split into 6 files. **You need every one of them; if one is missing, nothing can be unpacked.**
 - The files are large and take a while to download. **Do not rename them.**
 
+### First: what is a split archive? (Please read this whole part)
+
+`common` is too big to fit in one file, so it has been cut into 6 pieces: `common.7z.001`, `common.7z.002`, and so on up to `common.7z.006`. The Full Edition's `Full_models.7z.001` and `Full_models.7z.002` work the same way.
+
+- **Together the pieces make one complete archive.** A single piece cannot be opened on its own and is useless by itself.
+- **You do not need to "join" them yourself.** When 7-Zip unpacks the first piece (`.001`), it automatically continues with `.002`, `.003` and so on. Joining and unpacking happen in one step.
+- Do not use the unzip feature built into Windows; it cannot open `.7z` files. Use the 7-Zip you installed in step 1.
+- Do not try to unpack `.002` or any later piece. Only use `.001`.
+
+So that 7-Zip can join every piece, check these four things:
+
+1. **Every piece has finished downloading.** None may be missing. Each file must show as finished in your browser's download list; a file that is still downloading has `.crdownload` or `.partial` at the end of its name.
+2. **All pieces are in the same folder.**
+3. **Not a single letter of the file names has changed.** If you download the same file twice, the browser renames it to something like `common.7z (1).001`. Delete the extra copy, or rename it back to `common.7z.001`.
+4. **The sizes are right.** Right-click a file, choose "Properties", and look at "Size":
+
+| File | Correct size |
+|---|---|
+| `common.7z.001` to `common.7z.005` | 1.85 GB each (1,992,294,400 bytes) |
+| `common.7z.006` | 1.80 GB (1,939,126,457 bytes) |
+| `Full_models.7z.001` | 1.85 GB (1,992,294,400 bytes) |
+| `Full_models.7z.002` | 171 MB (180,025,389 bytes) |
+
+If you only see `common.7z` and not the `.001` at the end: at the top of the folder window, click "View", then "Show", and tick "File name extensions" (on Windows 10: "View", then tick "File name extensions").
+
+If 7-Zip shows an error while unpacking, such as "Unexpected end of archive", "Data error" or "Cannot open the file as archive", one of the pieces did not download completely. Compare the sizes with the table above, download the wrong piece again, and unpack again.
+
 ### Step 3: Unpack the program
 
 1. Open "This PC", go to drive D (use drive C if you have no drive D), right-click an empty area, choose "New" then "Folder", and name it `Luna`.
@@ -116,6 +143,7 @@ Please note:
 2. Right-click `common.7z.001`, choose "7-Zip", then "Extract Here".
    - **Only do this for the `.001` file.** 7-Zip reads the other parts automatically.
    - This takes a few minutes. Wait for the progress bar to finish.
+   - If there is an error, go back to "What is a split archive?" above and check each point.
 3. Right-click `Lite_models.7z`, choose "7-Zip", then "Extract Here".
 
 When you are done, the `D:\Luna\Luna_Lite` folder should contain:

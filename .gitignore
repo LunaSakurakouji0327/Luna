@@ -1,0 +1,16 @@
+# 大文件放在 Releases 里，个人数据不上传 / Big files live in Releases; personal data is never tracked
+engine/
+llm/
+models/
+voice_models/
+training/
+logs/
+memory.json
+__pycache__/
+*.pyc
+backup*/
+*.7z
+*.7z.*
+*.zip
+*.pdf
+*.wav

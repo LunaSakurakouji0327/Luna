@@ -1,0 +1,23 @@
+{
+  "llm_model": "llm/base-q4_k_m.gguf",
+  "llm_lora": "llm/luna-v1-lora.gguf",
+  "llm_port": 8110,
+  "llm_gpu_layers": 99,
+  "tts_port": 9901,
+  "voice_enabled": true,
+  "always_on_top": true,
+  "window_height": 640,
+  "history_turns": 4,
+  "temperature": 0.7,
+  "lover_mode": false,
+  "long_memory": true,
+  "min_reply_chars": 4,
+  "skin": "uniform",
+  "llm_template": "qwen",
+  "llm_ctx": 8192,
+  "vision": true,
+  "voice_input": true,
+  "actions": true,
+  "user_name": "朝日",
+  "call_silence": 0.7
+}

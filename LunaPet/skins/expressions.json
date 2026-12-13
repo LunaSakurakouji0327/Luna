@@ -1,0 +1,214 @@
+{
+ "说明": "categories = 表情分类 (faces 是立绘文件名); emotion_map = 模型的情绪编号 1~7 会随机选哪些表情, 数字是权重。某套衣服缺这张立绘时, 自动找不脸红的同款 (编号减 10), 再不行就用同一情绪的其他表情。",
+ "categories": [
+  {
+   "key": "smile",
+   "name": "微笑",
+   "faces": [
+    "p0_00"
+   ]
+  },
+  {
+   "key": "neutral",
+   "name": "平静",
+   "faces": [
+    "p0_02",
+    "p2_01"
+   ]
+  },
+  {
+   "key": "calm",
+   "name": "闭目",
+   "faces": [
+    "p0_01",
+    "p2_00"
+   ]
+  },
+  {
+   "key": "serious",
+   "name": "认真",
+   "faces": [
+    "p2_02"
+   ]
+  },
+  {
+   "key": "happy",
+   "name": "开心",
+   "faces": [
+    "p0_03"
+   ]
+  },
+  {
+   "key": "laugh",
+   "name": "眯眼笑",
+   "faces": [
+    "p0_04"
+   ]
+  },
+  {
+   "key": "smug",
+   "name": "得意",
+   "faces": [
+    "p0_09",
+    "p2_04",
+    "p2_09"
+   ]
+  },
+  {
+   "key": "surprised",
+   "name": "惊讶",
+   "faces": [
+    "p0_05"
+   ]
+  },
+  {
+   "key": "shocked",
+   "name": "震惊",
+   "faces": [
+    "p2_07"
+   ]
+  },
+  {
+   "key": "flustered",
+   "name": "着急",
+   "faces": [
+    "p0_08"
+   ]
+  },
+  {
+   "key": "annoyed",
+   "name": "不悦",
+   "faces": [
+    "p0_06"
+   ]
+  },
+  {
+   "key": "glare",
+   "name": "不满",
+   "faces": [
+    "p0_07",
+    "p2_03",
+    "p2_08"
+   ]
+  },
+  {
+   "key": "sad",
+   "name": "失落",
+   "faces": [
+    "p2_05"
+   ]
+  },
+  {
+   "key": "teary",
+   "name": "含泪",
+   "faces": [
+    "p2_06"
+   ]
+  },
+  {
+   "key": "shy",
+   "name": "害羞",
+   "faces": [
+    "p0_12",
+    "p2_11",
+    "p2_12"
+   ]
+  },
+  {
+   "key": "shy_smile",
+   "name": "害羞微笑",
+   "faces": [
+    "p0_10",
+    "p0_13",
+    "p0_14",
+    "p2_10",
+    "p2_14"
+   ]
+  },
+  {
+   "key": "shy_smug",
+   "name": "嘴硬",
+   "faces": [
+    "p0_19",
+    "p2_19"
+   ]
+  },
+  {
+   "key": "shy_closed",
+   "name": "红着脸闭眼",
+   "faces": [
+    "p0_11"
+   ]
+  },
+  {
+   "key": "shy_angry",
+   "name": "羞恼",
+   "faces": [
+    "p0_16",
+    "p0_17",
+    "p2_13",
+    "p2_18"
+   ]
+  },
+  {
+   "key": "panic",
+   "name": "慌张",
+   "faces": [
+    "p0_15",
+    "p0_18",
+    "p2_17"
+   ]
+  },
+  {
+   "key": "hurt",
+   "name": "委屈",
+   "faces": [
+    "p2_15",
+    "p2_16"
+   ]
+  }
+ ],
+ "emotion_map": {
+  "1": {
+   "smug": 5,
+   "shy_smug": 2,
+   "glare": 1
+  },
+  "2": {
+   "shy": 3,
+   "shy_smile": 3,
+   "shy_closed": 1,
+   "shy_angry": 2,
+   "panic": 1,
+   "shy_smug": 2
+  },
+  "3": {
+   "surprised": 3,
+   "shocked": 2,
+   "flustered": 2,
+   "panic": 1
+  },
+  "4": {
+   "smile": 3,
+   "happy": 3,
+   "laugh": 2,
+   "shy_smile": 1
+  },
+  "5": {
+   "sad": 3,
+   "teary": 2,
+   "hurt": 2
+  },
+  "6": {
+   "glare": 3,
+   "annoyed": 2,
+   "shy_angry": 1
+  },
+  "7": {
+   "neutral": 4,
+   "calm": 3,
+   "serious": 2,
+   "smile": 1
+  }
+ }
+}

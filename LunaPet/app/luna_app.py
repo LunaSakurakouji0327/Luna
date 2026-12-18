@@ -7,7 +7,7 @@ v2 起: llama-server 加载「原版 Qwen3.5-9B」+「露娜 LoRA 补丁」, 每
       补丁开 (scale=1) = 露娜在说话;  补丁关 (scale=0) = 原版模型, 用来整理长期记忆。
       恋人模式 / 长期记忆都体现在系统提示里 (见 luna_prompt.system_prompt)。
 """
-import glob, html, json, os, random, re, subprocess, sys, tempfile, threading, time, urllib.request
+import difflib, glob, html, json, os, random, re, subprocess, sys, tempfile, threading, time, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # 内嵌版 python 不会自动加入脚本目录
 
 from PySide6.QtCore import Qt, QPoint, Signal, QObject, QTimer
@@ -113,6 +113,34 @@ MEM_SYS = """你是一个记忆整理助手。下面是用户与角色“露娜�
 - 没有值得记的就输出空列表。
 只输出 JSON：{"add": ["…"], "update": [{"old": "旧记忆原文", "new": "新记忆"}]}"""
 
+
+
+_SEP = r"[、，,！!？?…。\s～〜っッー]*"
+_LOOP = re.compile(r"([^、，,！!？?…。\s～〜]{2,8}?)(?:" + _SEP + r"\1){3,}|(\S)\2{7,}", re.S)
+
+
+def looping(s):
+    """同一小段 (2-8 字) 连续出现 4 次以上, 或同一个字连着 8 个以上 = 复读失控。"""
+    return bool(_LOOP.search(s))
+
+
+def copied(ja, olds):
+    """和最近某句回答大部分相同 (短句被长句包含也算) = 照抄。"""
+    strip = lambda t: re.sub(r"[…。、，,！!？?\s・ー～〜っ]", "", t)
+    a = strip(ja)
+    for o in olds:
+        b = strip(o)
+        if min(len(a), len(b)) < 5:
+            continue
+        m = sum(x.size for x in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+        if m / min(len(a), len(b)) >= 0.7:
+            return True
+    return False
+
+
+def unloop(s):
+    """把连续复读压成两次: ちゅ、ちゅ、ちゅ、ちゅ… -> ちゅ、ちゅ…"""
+    return _LOOP.sub(lambda m: (m.group(1) + "、" + m.group(1) + "…") if m.group(1) else m.group(2) * 4 + "…", s)
 
 class Memory:
     """长期记忆: memory.json 里的一条条事实。每次对话只挑几条相关的放进提示词。"""
@@ -303,23 +331,46 @@ class Backend:
         mem = self.memory.pick(text) if CFG["long_memory"] else []
         sys_msg = {"role": "system", "content": system_prompt(self.lover, mem) + "\n" + time_line()}
         min_len = int(CFG["min_reply_chars"])
-        real_len = lambda s: len(re.sub(r"[…。、！？!?\s・ー]", "", s))
+        real_len = lambda s: len(re.sub(r"[…。、！？!?\s・ー～〜]", "", s))
+        recent = [m["content"] for m in self.history[-2 * 6:] if m["role"] == "assistant"]
+
+        def problem(ja):
+            """回答有问题就返回原因: 太短 / 内部复读 (ちゅ、ちゅ、ちゅ…) / 和最近的回答几乎一样。"""
+            if real_len(ja) < min_len:
+                return "short"
+            if looping(ja):
+                return "loop"
+            if copied(ja[:120], [parse_answer(r)[0] for r in recent]):
+                return "copy"
+            return None
+
         try:
-            # 游戏台词里有很多"……""うん"之类的短句, 回复太短就重新生成 (最多 3 次)。
-            # 重试时逐步少带聊天历史 (全部 -> 最近 1 轮 -> 不带): 历史里的短回答会把模型越带越短。
+            # 模型是按「上一句 -> 露娜」单轮训练的, 带太多聊天历史时会照抄历史里的回答。
+            # DRY 采样惩罚「复制上下文里已出现过的片段」; 回答太短 / 复读 / 和最近回答几乎一样就重新生成,
+            # 重试时逐步少带聊天历史 (全部 -> 最近 1 轮 -> 不带)。
             turns = CFG["history_turns"]
-            for attempt, keep in enumerate((turns, min(1, turns), 0)):
+            best = None
+            for attempt, keep in enumerate((turns, min(1, turns), 0, 0)):
                 hist = self.history[-2 * keep:] if keep else []
                 msgs = [sys_msg] + hist + [{"role": "user", "content": text}]
-                out = self._complete(build_prompt(msgs, CFG["llm_template"]), n_predict=300,
+                out = self._complete(build_prompt(msgs, CFG["llm_template"]), n_predict=200,
                                      temperature=CFG["temperature"] + 0.1 * attempt,
-                                     top_p=0.9, repeat_penalty=1.1, stop=STOP[CFG["llm_template"]])
+                                     top_p=0.9, min_p=0.05, repeat_penalty=1.1, repeat_last_n=256,
+                                     dry_multiplier=0.8, dry_base=1.75, dry_allowed_length=3,
+                                     dry_penalty_last_n=int(CFG["llm_ctx"]), stop=STOP[CFG["llm_template"]])
                 ja, zh, emo = parse_answer(out)
-                if real_len(ja) >= min_len:
+                why = problem(ja)
+                if why is None:
                     break
+                if why != "copy" and best is None:
+                    best = (ja, zh, emo)
+            else:   # 4 次都不理想: 用一个不是照抄的; 复读的部分剪掉
+                if best:
+                    ja, zh, emo = best
+                ja, zh = unloop(ja), unloop(zh)
         except Exception as e:
             self.b.reply.emit("……", f"（连接露娜的大脑失败：{e}）", 7); return
-        if real_len(ja) >= min_len:   # 太短的回答不放进聊天历史; 太长 (失控) 的只存前面一段
+        if problem(ja) is None:   # 有问题的回答 (太短 / 复读 / 重复) 不放进聊天历史, 免得越带越歪
             self.history += [{"role": "user", "content": text},
                              {"role": "assistant", "content": format_answer(ja[:120], zh[:120], emo)}]
         with open(os.path.join(LOG, "chat.log"), "a", encoding="utf-8") as f:

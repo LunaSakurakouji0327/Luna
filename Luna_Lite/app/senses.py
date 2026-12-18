@@ -4,10 +4,14 @@
           模型: models\\sensevoice (SenseVoice-Small int8, 中文 / 日语 / 英语 / 粤语 / 韩语都能识别),
           不联网, 不占显卡。识别一句话约 0.1 秒。
      通话模式 📞: 麦克风一直开着, Silero VAD (models\\sensevoice\\silero_vad.onnx) 自动断句,
-          你一停顿就把这句话发出去; 露娜在想 / 在说话时不听, 不会把她自己的声音录进去。
+          你一停顿就把这句话发出去; 露娜在想的时候不听。
+          打断: 露娜在说话时也在听。VAD 认为有人说话, 而且麦克风的音量明显大于「扬声器漏进麦克风的回声」
+          (回声有多大是边播边自动学的), 持续约 0.35 秒, 就立刻停掉她的语音, 从你开口处开始录这句话。
+          所以外放时她不会被自己的声音打断; 戴耳机时你一开口就能打断。
 眼睛: 图片先缩到 1024 像素以内转成 JPEG, 交给 llama-server 的视觉部分 (llm\\mmproj-*.gguf) 去看。
 """
-import base64, os, re, threading, time
+import base64, math, os, re, threading, time
+from collections import deque
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -23,6 +27,8 @@ class Ears:
         self.rec = None
         self.recording = False
         self.in_call = self.hold = False                          # 通话模式 (📞)
+        self.echo, self.echo_buf, self.hits, self.noise = None, [], deque(maxlen=14), 0.003   # 打断用: 回声比例
+        self.play_level = self.interrupt = None; self.barge = 0.0
         self.ok = os.path.exists(os.path.join(ASR_DIR, "model.int8.onnx"))
         if self.ok:
             threading.Thread(target=self._load, daemon=True).start()
@@ -74,9 +80,12 @@ class Ears:
         self.on_text(text)
 
     # ---------- 通话模式: 一直开着麦克风, 说一句回一句 ----------
-    def start_call(self, busy, silence=0.7):
-        """busy(): 露娜在想 / 在说话时返回 True, 这期间听到的声音全部丢掉 (不会把她自己的声音当成你说的话)。
+    def start_call(self, busy, silence=0.7, play_level=None, interrupt=None, barge=2.0):
+        """busy(): 露娜在想 / 在说话时返回 True。在想的时候听到的声音全部丢掉。
+        play_level(): 她在说话时返回她此刻语音的音量 (没在说话返回 None); 这时用来判断你是不是要打断她。
+        interrupt(): 停掉她的语音。barge: 你的声音要比回声大几倍才算打断 (0 = 不打断)。
         silence: 停顿多少秒算一句话说完。"""
+        self.play_level, self.interrupt, self.barge = play_level, interrupt, barge
         if not self.ok: self.on_state("没有找到语音识别模型 models\\sensevoice"); return False
         self.busy, self.silence, self.in_call, self.hold = busy, silence, True, False
         threading.Thread(target=self._call, daemon=True).start()
@@ -96,6 +105,28 @@ class Ears:
         c.silero_vad.min_silence_duration, c.silero_vad.max_speech_duration = self.silence, 25
         return sherpa_onnx.VoiceActivityDetector(c, buffer_size_in_seconds=60)
 
+    def _barge(self, x, lvl, vad, pre):
+        """露娜说话时调用 (每 0.032 秒一块)。你明显开口了就返回 True。lvl = 她此刻语音的音量。
+        麦克风里的声音 ≈ 底噪 + 回声比例 × 她的音量; 你的声音要明显高出这个才算打断。"""
+        pre.append(x)
+        rms = float(np.sqrt((x ** 2).mean()))
+        speech = True
+        if vad:
+            vad.accept_waveform(x)
+            while not vad.empty(): vad.pop()
+            speech = vad.is_speech_detected()
+        self.noise *= math.exp(0.02 * (0.1 - (rms < self.noise)))          # 底噪: 跟着麦克风音量的 10% 分位走
+        r = (rms - self.noise) / lvl if lvl > 0.06 else None             # 她说得够响时才学回声比例 (小声时全是底噪)
+        if self.echo is None:        # 第一次: 先听她说一会儿, 学「扬声器 -> 麦克风」的回声有多大, 这段时间不打断
+            if r is not None: self.echo_buf.append(max(r, 0.0))
+            if len(self.echo_buf) < 30: return False
+            self.echo = max(float(np.percentile(self.echo_buf, 95)), 1e-3)
+        loud = speech and rms > max(0.012, 2.5 * self.noise, self.noise + self.barge * self.echo * lvl)
+        if r is not None and not loud:   # 一直跟着回声的「上沿」(95%) 走: 音量调大调小都能适应, 你插话的那几块不算
+            self.echo = max(self.echo * math.exp(0.02 * (0.95 - (r < self.echo))), 1e-3)
+        self.hits.append(loud)
+        return sum(self.hits) >= 9   # 最近 0.45 秒里有 0.3 秒都是你的声音
+
     def _call(self):
         import sounddevice as sd
         try:
@@ -103,7 +134,6 @@ class Ears:
         except Exception:
             vad = None
         idle = "📞 通话中：直接说话就行，说完停一下她就会回答（再点 📞 挂断）"
-        from collections import deque
         B = 512 / SR                                             # 一块 = 0.032 秒
         pre = deque(maxlen=int(1.6 / B))                         # 开口前 1.6 秒也留着: VAD 有时晚一点才确认, 第一个字不会被切掉
         seg, talking, quiet, was_busy, noise = [], False, 0.0, True, 0.004
@@ -112,11 +142,21 @@ class Ears:
                 while self.in_call:
                     x, _ = st.read(512)
                     x = x[:, 0].copy()
-                    if self.hold or self.busy():                 # 露娜在想 / 在说话: 不听
+                    if self.hold or self.busy():                 # 露娜在想 / 在说话
                         if not was_busy:
                             was_busy, seg, talking, quiet = True, [], False, 0.0
-                            pre.clear()
+                            pre.clear(); self.hits.clear()
                             if vad: vad.reset()
+                        lvl = self.play_level() if (self.play_level and self.barge > 0 and not self.hold) else None
+                        if lvl is None:                          # 在想 (或不允许打断): 不听
+                            continue
+                        if not self._barge(x, lvl, vad, pre):    # 在说话: 听你有没有开口打断她
+                            continue
+                        self.interrupt()                         # 打断! 从你开口前一点开始录这句话
+                        self.hits.clear()
+                        was_busy, talking, quiet = False, True, 0.0
+                        seg = list(pre)[-int(0.6 / B):]
+                        self.on_state("✋ 打断了露娜，在听…")
                         continue
                     if was_busy:
                         was_busy = False; self.on_state(idle)

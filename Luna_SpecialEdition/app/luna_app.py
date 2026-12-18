@@ -11,11 +11,12 @@ import difflib, glob, html, json, os, random, re, subprocess, sys, tempfile, thr
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # 内嵌版 python 不会自动加入脚本目录
 
 from PySide6.QtCore import Qt, QPoint, Signal, QObject, QTimer
-from PySide6.QtGui import QPixmap, QFont, QColor, QPainter, QPainterPath, QAction, QPen, QKeySequence, QShortcut
+from PySide6.QtGui import QIcon, QPixmap, QFont, QColor, QPainter, QPainterPath, QAction, QPen, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QLineEdit, QVBoxLayout, QHBoxLayout,
-                               QPushButton, QMenu, QGraphicsDropShadowEffect, QDialog, QPlainTextEdit,
+                               QPushButton, QMenu, QSystemTrayIcon, QGraphicsDropShadowEffect, QDialog, QPlainTextEdit,
                                QDialogButtonBox, QFileDialog)
 import winsound
+import numpy as np
 
 from skins import Skins
 from senses import Ears, image_b64, IMG_EXT, DESCRIBE
@@ -28,7 +29,8 @@ CFG = json.load(open(CFG_PATH, encoding="utf-8"))
 DEFAULTS = {"llm_lora": "", "lover_mode": False, "love_mode": False, "long_memory": True, "history_turns": 3,
             "llm_template": "qwen", "llm_ctx": 8192, "min_reply_chars": 4,
             "vision": True, "voice_input": True,
-            "actions": True, "user_name": "朝日", "call_silence": 0.7}   # actions: 括号里的动作描写; user_name: 露娜怎么称呼你; call_silence: 通话模式停顿几秒算说完   # vision: 看图片 (只有 Qwen 能看); voice_input: 🎤 语音输入   # llm_template: qwen (Qwen3.5)
+            "actions": True, "user_name": "朝日", "call_silence": 0.7, "barge_in": 2.0}   # actions: 括号里的动作描写; user_name: 露娜怎么称呼你; call_silence: 通话模式停顿几秒算说完   # vision: 看图片 (只有 Qwen 能看); voice_input: 🎤 语音输入   # llm_template: qwen (Qwen3.5)
+# barge_in: 通话模式里你开口就打断露娜; 数字越大越不容易被打断 (外放时防止被她自己的回声打断), 0 = 关闭
 for k, v in DEFAULTS.items():
     CFG.setdefault(k, v)
 EXPR = os.path.join(ROOT, "expressions")
@@ -83,6 +85,14 @@ def bind_to_app(p):
             ctypes.WinDLL("kernel32").AssignProcessToJobObject(ctypes.c_void_p(JOB_HANDLE), ctypes.c_void_p(int(p._handle)))
         except Exception:
             pass
+
+
+def port_free(port):
+    """本机这个端口现在能不能用 (上一个后台程序是不是彻底退出了)。"""
+    import socket
+    with socket.socket() as so:
+        try: so.bind(("127.0.0.1", int(port))); return True
+        except OSError: return False
 
 
 def save_cfg():
@@ -212,6 +222,8 @@ class Backend:
         self.history = []
         self.procs = []
         self.llm_ready = self.tts_ready = False
+        self.gaming = False                  # 游戏模式: 两个后台程序关掉, 显存全部还给游戏
+        self.swap = threading.Lock()         # 卸载 / 重新加载不能同时进行 (连点开关时排队)
         self.voice = CFG["voice_enabled"]
         self.lover = CFG["lover_mode"]
         self.love = CFG["love_mode"] and not self.lover      # 恋爱模式 (暧昧心动), 和恋人模式二选一
@@ -246,7 +258,8 @@ class Backend:
         for _ in range(300):
             time.sleep(1)
             if p.poll() is not None:
-                self.b.status.emit("语言模型启动失败，详见 logs/llm_server.log"); return
+                if not self.gaming: self.b.status.emit("语言模型启动失败，详见 logs/llm_server.log")
+                return
             try:
                 if http_json(self.url + "/health", timeout=2).get("status") == "ok":
                     self.llm_ready = True; self._update_status(); return
@@ -269,7 +282,8 @@ class Backend:
         for _ in range(300):
             time.sleep(1)
             if p.poll() is not None:
-                self.b.status.emit("语音引擎启动失败，详见 logs/tts_server.log"); return
+                if not self.gaming: self.b.status.emit("语音引擎启动失败，详见 logs/tts_server.log")
+                return
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{CFG['tts_port']}/", timeout=2)
                 self.tts_ready = True; self._update_status(); return
@@ -279,6 +293,30 @@ class Backend:
     def stop(self):
         for p in self.procs:
             if p.poll() is None: p.kill()
+
+    # ---------- 游戏模式: 卸下 / 重新加载模型 ----------
+    def unload(self):
+        """关掉 llama-server 和语音服务 (显存全部释放), 窗口和这次的聊天记录都留着。"""
+        with self.swap:
+            self.gaming = True
+            self.llm_ready = self.tts_ready = False
+            self.stop()
+            for p in self.procs:
+                try: p.wait(10)
+                except Exception: pass
+            self.procs = []
+
+    def reload(self):
+        """关掉游戏模式: 等端口空出来, 再把两个后台程序启动起来 (模型在缓存里, 约 10 秒)。"""
+        with self.swap:
+            if self.procs: return            # 已经在运行 (连点了两次)
+            self.gaming = False
+            for port in (CFG["llm_port"], CFG["tts_port"]):
+                for _ in range(50):
+                    if port_free(port): break
+                    time.sleep(0.2)
+            self.b.status.emit("正在唤醒露娜…")
+            self.start()
 
     def _complete(self, prompt, luna=True, images=None, **kw):
         if images:   # 图片: 提示词里每个 <__media__> 换成一张图
@@ -305,6 +343,8 @@ class Backend:
             self.b.done.emit()             # 通话模式靠它知道露娜说完了
 
     def _ask_body(self, text, image=None):
+        if self.gaming:
+            self.b.reply.emit("……今は休んでいる。", "……我在休息。（🎮 游戏模式：模型已卸下，右键关掉游戏模式就能叫醒我）", 7); return
         if not self.llm_ready:
             self.b.reply.emit("……少し待て。", "……稍等一下。（模型还在加载）", 7); return
         said, seen = text, None
@@ -359,7 +399,7 @@ class Backend:
                     ja, zh, emo = best
                 ja, zh = unloop(ja), unloop(zh)
         except Exception as e:
-            self.b.reply.emit("……", f"（连接露娜的大脑失败：{e}）", 7); return
+            self.b.reply.emit("……", "（游戏模式：这句回答被打断了）" if self.gaming else f"（连接露娜的大脑失败：{e}）", 7); return
         if problem(ja) is None:   # 有问题的回答 (太短 / 复读 / 重复) 不放进聊天历史, 免得越带越歪
             self.history += [{"role": "user", "content": text},
                              {"role": "assistant", "content": format_answer(ja[:120], zh[:120], emo)}]
@@ -382,7 +422,7 @@ class Backend:
                 open(path, "wb").write(wav)
                 self.b.audio.emit(path)
             except Exception as e:
-                self.b.status.emit(f"语音合成失败: {e}")
+                if not self.gaming: self.b.status.emit(f"语音合成失败: {e}")
 
     def _after(self, text, zh, emo, said, mem_ok):
         """回答之后在后台做 (和语音合成同时进行): 写动作描写 -> 整理长期记忆。"""
@@ -525,7 +565,9 @@ class LunaPet(QWidget):
         self.emo_tag = QLabel("")
         self.btn_voice = self._btn("🔊", self.toggle_voice, "语音开/关")
         top.addWidget(self.name); top.addWidget(self.emo_tag); top.addStretch(1)
-        top.addWidget(self.btn_voice); top.addWidget(self._btn("✕", self.close, "退出"))
+        top.addWidget(self.btn_voice)
+        top.addWidget(self._btn("—", self.hide_to_tray, "隐藏露娜（收到右下角托盘，单击托盘里的「露」图标叫她回来）"))
+        top.addWidget(self._btn("✕", self.close, "退出"))
         lay.addLayout(top)
         self.ja = QLabel(); self.ja.setWordWrap(True)
         self.zh = QLabel(); self.zh.setWordWrap(True)
@@ -540,6 +582,7 @@ class LunaPet(QWidget):
         lay.addLayout(row)
         self.pending_img = None
         QShortcut(QKeySequence.Paste, self.input, self.paste, context=Qt.WidgetShortcut)
+        QShortcut(QKeySequence(Qt.Key_Escape), self, self.interrupt)   # Esc: 让露娜别说了
         self.setAcceptDrops(True)
         self.status = QLabel("")
         lay.addWidget(self.status)
@@ -558,6 +601,7 @@ class LunaPet(QWidget):
         self.bridge.done.connect(self.on_done)
         self.thinking = 0                        # 还没说完的回答有几个 (露娜在想 / 在合成语音)
         self.speaking_until = 0.0                # 露娜的语音大概播到什么时候
+        self.play_env, self.play_t0 = None, 0.0  # 正在播的语音每 0.032 秒的音量 (判断打断用)
         self.cur_zh, self.reply_n = "", 0
         self.zh.setTextFormat(Qt.RichText)
         self.backend = Backend(self.bridge)
@@ -579,6 +623,61 @@ class LunaPet(QWidget):
         if not self.backend.lora:
             self.status.setText("正在唤醒露娜…（未找到 v2 补丁：恋人模式与长期记忆不可用）")
         self.backend.start()
+        self.make_tray()
+
+    # ---------- 「—」隐藏到托盘 ----------
+    def make_tray(self):
+        pm = QPixmap(64, 64); pm.fill(Qt.transparent)
+        p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(QColor(DEEP)); p.setPen(QPen(QColor(RED), 4)); p.drawEllipse(3, 3, 58, 58)
+        f = QFont("Microsoft YaHei"); f.setPixelSize(34); f.setBold(True); p.setFont(f); p.setPen(QColor(SILVER))
+        p.drawText(pm.rect(), Qt.AlignCenter, "露"); p.end()
+        self.tray = QSystemTrayIcon(QIcon(pm), self)
+        self.tray.setToolTip("露娜（单击：显示 / 隐藏）")
+        m = QMenu(self)
+        m.addAction("显示露娜", self.show_from_tray)
+        m.addAction("隐藏露娜", self.hide_to_tray)
+        self.tray_game = m.addAction("🎮 游戏模式（卸下模型）", self.toggle_game); self.tray_game.setCheckable(True)
+        m.addSeparator()
+        m.addAction("退出", self.close)
+        self.tray.setContextMenu(m); self.tray_menu = m
+        self.tray.activated.connect(lambda r: (self.hide_to_tray() if self.isVisible() else self.show_from_tray())
+                                    if r == QSystemTrayIcon.Trigger else None)
+        self.tray.show()
+        self.tray_tip_shown = False
+
+    def toggle_game(self):
+        """🎮 游戏模式: 关掉两个后台程序把显存还给游戏 (窗口、聊天记录、长期记忆都留着); 再点一次重新加载。"""
+        b = self.backend
+        if not b.gaming:
+            if self.ears and self.ears.in_call: self.toggle_call()        # 先挂断通话
+            if self.ears: self.ears.recording = False
+            self.interrupt()
+            b.gaming = True                                              # 马上生效, 卸载在后台做
+            threading.Thread(target=b.unload, daemon=True).start()
+            self.set_expression(7)
+            self.ja.setText("……ゲームか。好きにしろ。終わったら呼べ。")
+            self.zh.setText("……要打游戏？随你。结束了再叫我。")
+            self.status.setText("🎮 游戏模式：模型已从显卡卸下（右键「游戏模式」或托盘菜单关掉）")
+        else:
+            threading.Thread(target=b.reload, daemon=True).start()
+            self.set_expression(4)
+            self.ja.setText("……やっと終わったか。少し待て、今起きる。")
+            self.zh.setText("……终于结束了？等一下，我这就醒。")
+            self.status.setText("正在唤醒露娜…（约 10 秒）")
+        for btn in (self.btn_mic, self.btn_call, self.btn_img):
+            btn.setEnabled(not b.gaming)
+        self.tray_game.setChecked(b.gaming)
+        self.update_name()
+
+    def hide_to_tray(self):
+        self.hide()
+        if not self.tray_tip_shown:
+            self.tray_tip_shown = True
+            self.tray.showMessage("露娜在这里", "……别忘了我。点右下角这个图标就能叫我回来。", QSystemTrayIcon.Information, 4000)
+
+    def show_from_tray(self):
+        self.show(); self.raise_(); self.activateWindow()
 
     def _btn(self, text, fn, tip):
         b = QPushButton(text); b.setToolTip(tip); b.setFixedSize(26, 24); b.clicked.connect(fn)
@@ -649,6 +748,8 @@ class LunaPet(QWidget):
         self.set_expression(self.last_emo)
 
     def update_name(self):
+        QTimer.singleShot(0, lambda: self.backend.gaming and not self.name.text().endswith("🎮")
+                          and self.name.setText(self.name.text() + "  🎮"))
         self.name.setText("ルナ  露娜" + ("  ♥" if self.backend.lover else ("  ♡" if self.backend.love else "")))
 
     # ---------- 对话 ----------
@@ -664,6 +765,8 @@ class LunaPet(QWidget):
     # ---------- 语音输入 ----------
     def toggle_mic(self):
         if not self.ears: return
+        if not self.ears.recording and time.time() < self.speaking_until:
+            self.interrupt()                      # 露娜还在说: 点麦克风 = 打断她
         self.ears.toggle()
         self.btn_mic.setText("⏹" if self.ears.recording else "🎤")
 
@@ -690,7 +793,8 @@ class LunaPet(QWidget):
             self.status.setText(""); return
         self.ears.recording = False
         busy = lambda: self.thinking > 0 or time.time() < self.speaking_until + 0.3
-        if self.ears.start_call(busy, float(CFG["call_silence"])):
+        if self.ears.start_call(busy, float(CFG["call_silence"]), play_level=self.play_level,
+                                interrupt=self.interrupt, barge=float(CFG["barge_in"])):
             self.btn_call.setText("📴"); self.btn_mic.setEnabled(False)
 
     def on_done(self):
@@ -737,18 +841,45 @@ class LunaPet(QWidget):
         self.cur_zh = zh
         self.ja.setText(ja); self.zh.setText(html.escape(zh))
         self.input.setEnabled(True); self.input.setFocus()
+        if not self.isVisible() and not (self.ears and self.ears.in_call):   # 藏起来时: 托盘弹一下她说的话
+            self.tray.showMessage("露娜", zh[:80] or ja[:80], QSystemTrayIcon.NoIcon, 6000)
 
     def on_memo(self, text):
         self.status.setText(text)
         QTimer.singleShot(6000, lambda: self.status.setText("") if self.status.text() == text else None)
 
     def on_audio(self, path):
-        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        self.play_env = None
         try:
             import wave
-            with wave.open(path) as w: self.speaking_until = time.time() + w.getnframes() / w.getframerate()
+            with wave.open(path) as w:
+                sr, n, ch, sw, raw = w.getframerate(), w.getnframes(), w.getnchannels(), w.getsampwidth(), w.readframes(w.getnframes())
+            self.speaking_until = time.time() + n / sr
+            if sw == 2:                          # 每 0.032 秒的音量, 通话模式靠它分辨「回声」和「你在说话」
+                a = np.frombuffer(raw, np.int16).astype(np.float32) / 32768
+                if ch > 1: a = a.reshape(-1, ch).mean(1)
+                hop = int(sr * 0.032); k = len(a) // hop
+                self.play_env = np.sqrt((a[:k * hop].reshape(k, hop) ** 2).mean(1)) if k else None
         except Exception:
             pass
+        self.play_t0 = time.time()
+        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        for old in glob.glob(os.path.join(tempfile.gettempdir(), "luna_*.wav")):   # 以前的语音文件删掉
+            if old != path:
+                try: os.remove(old)
+                except OSError: pass
+
+    def play_level(self):
+        """露娜的语音此刻有多大声 (通话模式判断「打断」用); 她没在说话返回 None。"""
+        if self.thinking > 0 or time.time() >= self.speaking_until or self.play_env is None:
+            return None
+        i = int((time.time() - self.play_t0) / 0.032)
+        e = self.play_env[max(0, i - 12):max(0, i + 4)]   # 往前多看 0.4 秒: 扬声器和房间的回声有延迟
+        return float(e.max()) if len(e) else 0.0
+
+    def interrupt(self):
+        """打断: 立刻停掉露娜的语音 (通话模式里在后台线程调用, winsound 可以跨线程停)。"""
+        winsound.PlaySound(None, 0); self.speaking_until = 0.0
 
     def toggle_actions(self):
         CFG["actions"] = not CFG["actions"]; save_cfg()
@@ -826,16 +957,19 @@ class LunaPet(QWidget):
         if self.ears and self.ears.ok:
             act("通话模式（说一句回一句）", self.toggle_call, self.ears.in_call)
         act("清空本次对话", lambda: self.backend.history.clear())
+        act("🎮 游戏模式（卸下模型，释放显存）", self.toggle_game, self.backend.gaming)
         m.addSeparator()
         act("窗口置顶", self.toggle_on_top, CFG["always_on_top"])
         act("语音", self.toggle_voice, self.backend.voice)
         act("恢复默认大小", lambda: (self.relayout(DEFAULT_H, smooth=True), CFG.__setitem__("window_height", DEFAULT_H), save_cfg()))
         m.addSeparator()
+        act("隐藏到托盘", self.hide_to_tray)
         act("退出", self.close)
         m.exec(e.globalPos())
 
     def closeEvent(self, e):
         self.backend.stop()
+        self.tray.hide()
         if self.ears: self.ears.recording = self.ears.in_call = False
         e.accept()
         QApplication.quit()   # 工具窗口不计入"最后一个窗口", 需要手动退出
@@ -843,5 +977,6 @@ class LunaPet(QWidget):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)   # 藏到托盘时不退出
     w = LunaPet(); w.show()
     sys.exit(app.exec())

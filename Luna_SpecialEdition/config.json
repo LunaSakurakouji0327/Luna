@@ -20,5 +20,6 @@
   "voice_input": true,
   "actions": true,
   "user_name": "朝日",
-  "call_silence": 0.7
+  "call_silence": 0.7,
+  "barge_in": 2.0
 }

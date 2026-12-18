@@ -43,7 +43,9 @@ Features in all three editions:
 - Expressions: her face changes with her mood
 - Outfits: 7 outfits to choose from
 - Voice input: speak into your microphone and your words are sent to her as text
-- Call mode: like a phone call, you say something and she answers, no buttons needed
+- Call mode: like a phone call, you say something and she answers, no buttons needed; start talking while she speaks and she stops to listen
+- Hide: tuck her into the system tray with one click and bring her back any time
+- Game mode: before gaming, unload her models with one click to give the graphics memory back to the game; the window stays
 - Pictures: send her a picture or a screenshot and she comments on it
 - Action descriptions: her lines come with small actions, such as (turns her face away, ears turning slightly red)
 - Long-term memory: she remembers things you tell her
@@ -188,6 +190,7 @@ Once everything works, you can delete the `.7z` and `.zip` files in the folder. 
 - **Actions:** write your actions in brackets, for example `（摸了摸露娜的头）今天辛苦了` ("(pats Luna's head) Thanks for today"). She reacts to the action.
 - **Voice input:** click the **microphone button** to the right of the input box and start speaking. Click it again when you are done, or simply pause for 2 seconds. Your words are turned into text and sent to her.
 - **Call mode:** click the **phone button**, then just talk; no more buttons. When you pause, she answers; when she finishes, she listens again. Click the phone button again to hang up. She does not mistake her own voice for yours.
+- **Interrupting her:** in call mode, just start talking while she is speaking. She stops right away and listens (no need to wait until she finishes). With speakers, the program learns how loud her own voice is in your microphone, so she does not interrupt herself; with headphones it is most sensitive. If your speakers are so loud that she cannot be interrupted, press `Esc` to stop her. Outside call mode, clicking the microphone button also stops her first. To change how easily she is interrupted, open `config.json` with Notepad and change `"barge_in": 2.0`: higher (for example 3) = harder, lower (for example 1.5) = easier, `0` = never.
 - **Showing her a picture:** click the **picture button** and choose an image; or take a screenshot and press `Ctrl + V` in the input box; or drag an image file onto Luna. Then type what you want to say and press Enter (pressing Enter without typing also works).
 
 ### The window
@@ -195,6 +198,8 @@ Once everything works, you can delete the `.7z` and `.zip` files in the folder. 
 - **Move:** drag Luna.
 - **Resize:** drag the small triangle at the bottom-left or bottom-right corner of the dialog, or hold `Ctrl` and turn the mouse wheel.
 - **Sound on/off:** the **speaker button** at the top right of the dialog.
+- **Hide:** the **— button** at the top right of the dialog tucks Luna into the system tray at the bottom right of the screen (a small round icon with 「露」 on it; if you cannot see it, click the `^` on the right of the taskbar). **Click the icon** to bring her back; right-click it to show, hide or quit. While hidden she keeps working, and what she says pops up as a notification.
+- **Game mode:** right-click → 🎮 游戏模式 (Game mode); it is also in the tray icon's menu. Luna unloads her models from the graphics card and gives all of that memory back to your game (about 8.6 GB). The window and the conversation stay; while in game mode she only says she is resting. Click it again when you finish and she wakes up again: about 10 seconds on an SSD, 2–3 minutes if Luna is installed on a hard disk or USB drive. Hiding only hides the window and the models stay on the graphics card, so **use game mode before playing a demanding game**.
 - **Quit:** the close button at the top right of the dialog, or right-click and choose 退出 (Quit).
 
 ### Right-click menu
@@ -209,9 +214,11 @@ Right-click Luna to open the menu (the menu is in Chinese):
 | 动作描写 (Action descriptions) | Turn her small actions on or off |
 | 通话模式 (Call mode) | Same as the phone button |
 | 清空本次对话 (Clear this conversation) | She forgets this conversation (long-term memory is kept) |
+| 🎮 游戏模式 (Game mode) | Unload the models to free graphics memory for games; click again to reload (about 10 seconds) |
 | 窗口置顶 (Always on top) | Keep Luna above other windows |
 | 语音 (Voice) | Turn her voice on or off |
 | 恢复默认大小 (Default size) | Reset the window size |
+| 隐藏到托盘 (Hide to tray) | Same as the — button |
 | 退出 (Quit) | Close Luna |
 
 ### Full Edition only: she talks to you on her own
